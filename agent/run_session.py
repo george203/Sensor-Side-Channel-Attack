@@ -1,4 +1,4 @@
-"""Agent harness — drives Claude through the SCA audit loop via tool use."""
+# Agent harness: drives Claude through the SCA audit loop via tool use
 
 import argparse
 import json
@@ -32,7 +32,9 @@ TOOL_FNS: dict[str, Any] = {
     "load_ascad": T.load_ascad,
     "compute_snr": T.compute_snr,
     "select_poi": T.select_poi,
+    "select_mask_poi": T.select_mask_poi,
     "run_cpa": T.run_cpa,
+    "run_cpa_2nd": T.run_cpa_2nd,
     "run_template": T.run_template,
     "compute_guessing_entropy": T.compute_guessing_entropy,
 }
@@ -79,8 +81,35 @@ TOOL_SCHEMAS: list[dict] = [
         },
     },
     {
+        "name": "select_mask_poi",
+        "description": "Find trace samples that leak the MASK value (not the target). Required before run_cpa_2nd. Returns poi_indices for the mask leakage region.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "n_points": {"type": "integer", "default": 10, "description": "Number of mask-leakage POIs to return"},
+            },
+        },
+    },
+    {
+        "name": "run_cpa_2nd",
+        "description": "Second-order CPA. Defeats first-order Boolean masking by combining mask-leakage samples with all 700 target samples via centered product. Call select_mask_poi first to get poi_mask. The tool finds the best target sample automatically — no poi_target needed.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "poi_mask": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "Sample indices where the mask leaks (from select_mask_poi)",
+                },
+                "n_attack": {"type": "integer", "description": "Attack traces to use (null = all)"},
+                "target_byte": {"type": "integer", "description": "Override session target byte"},
+            },
+            "required": ["poi_mask"],
+        },
+    },
+    {
         "name": "run_cpa",
-        "description": "Correlation Power Analysis. Returns best_guess, scores[256], max_correlation, top5.",
+        "description": "First-order Correlation Power Analysis. Returns best_guess, scores[256], max_correlation, top5.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -141,13 +170,13 @@ TOOL_SCHEMAS: list[dict] = [
 
 
 def dispatch_tool(name: str, args: dict) -> str:
-    """Call the named tool and return a JSON string result."""
+    # Call the named tool and return a JSON string result
     fn = TOOL_FNS.get(name)
     if fn is None:
         return json.dumps({"error": f"Unknown tool: {name}"})
     try:
         result = fn(**args)
-        # Truncate very large lists so they don't bloat the context
+        # Truncate very large lists to avoid bloating context
         result = _truncate_result(result)
         return json.dumps(result)
     except Exception as exc:
@@ -155,7 +184,7 @@ def dispatch_tool(name: str, args: dict) -> str:
 
 
 def _truncate_result(obj: Any, max_list: int = 256) -> Any:
-    """Recursively cap lists so JSON output stays manageable."""
+    # Recursively cap lists so JSON output stays manageable
     if isinstance(obj, dict):
         return {k: _truncate_result(v, max_list) for k, v in obj.items()}
     if isinstance(obj, list) and len(obj) > max_list:
@@ -163,7 +192,7 @@ def _truncate_result(obj: Any, max_list: int = 256) -> Any:
     return obj
 
 
-def run_session(h5_path: str, model: str = "claude-opus-4-7") -> None:
+def run_session(h5_path: str, model: str = "claude-sonnet-4-6", target_byte: int = 2) -> None:
     log_dir = Path(__file__).parent.parent / "logs"
     log_dir.mkdir(exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -177,7 +206,7 @@ def run_session(h5_path: str, model: str = "claude-opus-4-7") -> None:
             "role": "user",
             "content": (
                 f"The ASCAD dataset is at: {h5_path}\n\n"
-                "Please audit the AES implementation for power side-channel leakage and recover key byte 2."
+                f"Please audit the AES implementation for power side-channel leakage and recover key byte {target_byte}."
             ),
         }
     ]
@@ -186,6 +215,7 @@ def run_session(h5_path: str, model: str = "claude-opus-4-7") -> None:
         f"# Session {timestamp}",
         f"- Dataset: {h5_path}",
         f"- Model: {model}",
+        f"- Target byte: {target_byte}",
         "",
     ]
 
@@ -257,11 +287,17 @@ def main() -> None:
     parser.add_argument("h5_path", help="Path to ASCAD .h5 file")
     parser.add_argument(
         "--model",
-        default="claude-opus-4-7",
-        help="Claude model ID (default: claude-opus-4-7)",
+        default="claude-sonnet-4-6",
+        help="Claude model ID (default: claude-sonnet-4-6)",
+    )
+    parser.add_argument(
+        "--byte",
+        type=int,
+        default=2,
+        help="Target AES key byte index (default: 2)",
     )
     args = parser.parse_args()
-    run_session(h5_path=args.h5_path, model=args.model)
+    run_session(h5_path=args.h5_path, model=args.model, target_byte=args.byte)
 
 
 if __name__ == "__main__":

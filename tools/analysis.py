@@ -134,3 +134,46 @@ def select_poi(
     }
 
 
+def select_mask_poi(n_points: int = 10) -> dict:
+    """Select samples that leak the mask value for the current target byte.
+
+    Uses SNR computed with HW(mask) as the label — identifies trace locations
+    where the random mask value is visible in the power consumption. These POIs
+    are needed for second-order CPA attacks against masked implementations.
+
+    Returns:
+        poi_indices, poi_scores, max_score — does NOT overwrite session poi_indices.
+    """
+    s = get_session()
+    prof_traces = s["prof_traces"].astype(np.float64)
+    prof_masks = s.get("prof_masks")
+    if prof_masks is None:
+        raise ValueError("prof_masks not in session; reload data with load_ascad")
+
+    target_byte = s["target_byte"]
+    raw_mask = prof_masks[:, target_byte].astype(np.uint8)
+
+    # Use raw mask values (256 classes) for best discrimination
+    unique_vals = np.unique(raw_mask)
+    n_samples = prof_traces.shape[1]
+    cond_means = np.zeros((len(unique_vals), n_samples))
+    cond_vars = np.zeros((len(unique_vals), n_samples))
+    for i, val in enumerate(unique_vals):
+        idx = raw_mask == val
+        subset = prof_traces[idx]
+        cond_means[i] = subset.mean(axis=0)
+        cond_vars[i] = subset.var(axis=0)
+
+    signal_var = cond_means.var(axis=0)
+    noise_var = cond_vars.mean(axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        snr = np.where(noise_var > 0, signal_var / noise_var, 0.0)
+
+    top_indices = np.argsort(snr)[::-1][:n_points].tolist()
+    return {
+        "poi_indices": top_indices,
+        "poi_scores": [float(snr[i]) for i in top_indices],
+        "max_score": float(snr[np.array(top_indices)].max()),
+        "n_points": n_points,
+        "note": "Use these with run_cpa_2nd as poi_mask argument",
+    }

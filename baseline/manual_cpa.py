@@ -1,4 +1,4 @@
-"""Manual (non-agent) CPA baseline — ground-truth key recovery for comparison."""
+# Manual (non-agent) CPA baseline — ground-truth key recovery for comparison 
 
 import argparse
 import sys

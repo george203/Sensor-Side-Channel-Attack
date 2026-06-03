@@ -58,6 +58,7 @@ def load_ascad(
 
     prof_plaintexts = np.array([row["plaintext"] for row in prof_meta], dtype=np.uint8)
     prof_keys = np.array([row["key"] for row in prof_meta], dtype=np.uint8)
+    prof_masks = np.array([row["masks"] for row in prof_meta], dtype=np.uint8)
     atk_plaintexts = np.array([row["plaintext"] for row in atk_meta], dtype=np.uint8)
 
     true_key = int(prof_keys[0, target_byte])
@@ -70,6 +71,7 @@ def load_ascad(
             "prof_traces": prof_traces,
             "prof_plaintexts": prof_plaintexts,
             "prof_labels": prof_labels,
+            "prof_masks": prof_masks,
             "atk_traces": atk_traces,
             "atk_plaintexts": atk_plaintexts,
             "true_key": true_key,

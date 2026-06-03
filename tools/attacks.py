@@ -100,6 +100,69 @@ def run_cpa(
     }
 
 
+def run_cpa_2nd(
+    poi_mask: list[int],
+    n_attack: Optional[int] = None,
+    target_byte: Optional[int] = None,
+) -> dict:
+    """Second-order Correlation Power Analysis against first-order Boolean masking.
+
+    For each mask sample s_m in poi_mask, computes the 2nd-order combined signal:
+      z[i, s] = (trace[i, s_m] - mean) * (trace[i, s] - mean)  for all 700 target samples s
+
+    Then runs CPA over all 700 target samples and takes the maximum correlation per
+    key candidate.  No poi_target needed — the tool finds the best target sample automatically.
+
+    Args:
+        poi_mask: Sample indices where the mask value leaks (from select_mask_poi).
+        n_attack: Number of attack traces (None = all).
+        target_byte: Override session target byte.
+    """
+    s = get_session()
+    traces = s["atk_traces"].astype(np.float64)
+    plaintexts = s["atk_plaintexts"]
+    byte = target_byte if target_byte is not None else s["target_byte"]
+
+    if n_attack is not None:
+        traces = traces[:n_attack]
+        plaintexts = plaintexts[:n_attack]
+
+    t_c = traces - traces.mean(axis=0)  # (n, 700)
+    H = _build_hypotheses(plaintexts, byte, "hw_sbox").astype(np.float64)
+    H_c = H - H.mean(axis=1, keepdims=True)   # (256, n)
+    H_norm = np.linalg.norm(H_c, axis=1)       # (256,)
+
+    # For each mask POI, compute 2nd-order CPA over all target samples, keep best
+    scores = np.zeros(256)
+    best_target_sample = -1
+    for s_m in poi_mask:
+        z = t_c[:, s_m:s_m + 1] * t_c   # (n, 700)
+        z_c = z - z.mean(axis=0)
+        z_norms = np.linalg.norm(z_c, axis=0) + 1e-12  # (700,)
+        num = H_c @ z_c                  # (256, 700)
+        corr = np.abs(num) / (H_norm[:, None] * z_norms[None, :])  # (256, 700)
+        candidate_scores = corr.max(axis=1)  # (256,)
+        if candidate_scores.max() > scores.max():
+            scores = candidate_scores
+            best_target_sample = int(corr[int(candidate_scores.argmax())].argmax())
+
+    best_guess = int(scores.argmax())
+    top5 = sorted(range(256), key=lambda k: scores[k], reverse=True)[:5]
+
+    return {
+        "best_guess": best_guess,
+        "best_guess_hex": hex(best_guess),
+        "scores": scores.tolist(),
+        "max_correlation": float(scores[best_guess]),
+        "top5_guesses": top5,
+        "top5_hex": [hex(k) for k in top5],
+        "leakage_model": "hw_sbox_2nd_order",
+        "n_traces": int(len(traces)),
+        "n_poi_mask": int(len(poi_mask)),
+        "best_target_sample": best_target_sample,
+    }
+
+
 def run_template(
     n_poi: int = 20,
     poi_indices: Optional[list[int]] = None,
